@@ -225,4 +225,58 @@ public class LogicalParentFieldPathValidatorTest {
     Assert.assertTrue(exceptions.isEmpty());
     Mockito.verifyNoInteractions(mockAspectRetriever);
   }
+
+  private BatchItem proposedSchema(Urn dataset, String field) {
+    SchemaFieldArray fields = new SchemaFieldArray();
+    fields.add(new SchemaField().setFieldPath(field));
+    return TestMCP.ofOneUpsertItem(dataset, new SchemaMetadata().setFields(fields), registry)
+        .iterator().next();
+  }
+
+  private void validateBatch(boolean reversed, boolean stored, String parentField, int expected) {
+    // Match the schemaField.logicalParent registration in SpringStandardPluginConfiguration.
+    validator.setConfig(AspectPluginConfig.builder()
+        .className(LogicalParentFieldPathValidator.class.getName())
+        .enabled(true)
+        .supportedOperations(List.of("CREATE", "CREATE_ENTITY", "UPSERT", "UPDATE", "PATCH"))
+        .supportedEntityAspectNames(List.of(AspectPluginConfig.EntityAspectName.builder()
+            .entityName("schemaField").aspectName(LOGICAL_PARENT_ASPECT_NAME).build())).build());
+    if (stored) {
+      stubSchema(CHILD_DATASET, "id");
+      stubSchema(PARENT_DATASET, "id");
+    }
+    BatchItem parent = proposedSchema(PARENT_DATASET, "id");
+    BatchItem child = proposedSchema(CHILD_DATASET, "id");
+    BatchItem link = columnLink("id", parentField);
+    List<BatchItem> batch = reversed ? List.of(link, child, parent) : List.of(parent, child, link);
+    Assert.assertFalse(validator.shouldApply(parent.getChangeType(), parent.getUrn(), parent.getAspectName()));
+    Assert.assertTrue(validator.shouldApply(link.getChangeType(), link.getUrn(), link.getAspectName()));
+    List<AspectValidationException> errors =
+        validator.validateProposed(OperationFingerprint.EMPTY, batch, retrieverContext, null).toList();
+    String details = errors.stream().map(e -> e.getMessage()).toList().toString();
+    Assert.assertEquals(errors.size(), expected, details);
+    if (expected == 1) {
+      Assert.assertTrue(details.contains("missing") && details.contains("parent"), details);
+    }
+  }
+
+  @Test
+  public void proposedSchemasThenLink() {
+    validateBatch(false, false, "id", 0);
+  }
+
+  @Test
+  public void linkThenProposedSchemas() {
+    validateBatch(true, false, "id", 0);
+  }
+
+  @Test
+  public void storedSchemasThenValidLink() {
+    validateBatch(false, true, "id", 0);
+  }
+
+  @Test
+  public void storedSchemasThenInvalidLink() {
+    validateBatch(true, true, "missing", 1);
+  }
 }
